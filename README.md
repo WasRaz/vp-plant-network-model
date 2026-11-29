@@ -8,7 +8,7 @@ If you use this code, please cite:
 > Waseem Raza, Liangliang Han, Yishuo Huang, Gaofei Jiang, Yufeng Chen, Peter T. M. Veenhuizen, Zhong Wei, Alexandre Jousset, Qirong Shen, Jianghui Xie, George A. Kowalchuk. Microbial volatile-induced phenotypic heterogeneity among clonal plants orchestrates neighbour facilitation. *Nature* (2026).
 
 * **GitHub Repository:** `https://github.com/WasRaz/vp-plant-network-model`
-* **Zenodo Archive DOI:** `https://doi.org.[XXXXXXX]`
+* **Zenodo Archive DOI:** `https://doi.org.10.5281/zenodo.24651534`
 * **Source Data (Figshare DOI):** `https://doi.org.[XXXXXXX]`
 
 ---
