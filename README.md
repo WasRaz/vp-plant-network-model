@@ -5,9 +5,9 @@ Custom R pipeline for reconstructing multi-directional ecological, transcriptomi
 ## Citation
 
 If you use this code, please cite:
-> **[Author List]**. Microbial volatile-induced phenotypic heterogeneity among clonal plants orchestrates neighbour facilitation. *Nature* (2026).
+> Waseem Raza, Liangliang Han, Yishuo Huang, Gaofei Jiang, Yufeng Chen, Peter T. M. Veenhuizen, Zhong Wei, Alexandre Jousset, Qirong Shen, Jianghui Xie, George A. Kowalchuk. Microbial volatile-induced phenotypic heterogeneity among clonal plants orchestrates neighbour facilitation. *Nature* (2026).
 
-* **GitHub Repository:** `https://github.com[your-username]/vp-plant-network-model`
+* **GitHub Repository:** `https://github.com/WasRaz/vp-plant-network-model`
 * **Zenodo Archive DOI:** `https://doi.org.[XXXXXXX]`
 * **Source Data (Figshare DOI):** `https://doi.org.[XXXXXXX]`
 
@@ -36,7 +36,7 @@ To map direct and indirect pathways linking volatile-primed (VP) plant diversity
 
 ## Code Structure (4 Analysis Modules)
 
-The R workflow comprises four distinct analysis routines covering both **volatile-primed (VP) plants (pooled across all four bacterial strains)** and **naïve neighbour plants**:
+The R workflow (`volatile_primed_network_modeling.R`) comprises four sequential analysis routines covering both **volatile-primed (VP) plants (pooled across all four bacterial strains)** and **naïve neighbour plants**:
 
 1. **VP Plants — Full Saturated Post-LASSO OLS Network:**
    Fits the complete saturated network model across all pooled VP-plant replicates and exports all LASSO-selected path estimates (β, SE, P-value, adjusted R²) plus top ASV/NMF drivers.
@@ -71,12 +71,9 @@ BiocManager::install("mixOmics")
 
 ```text
 vp-plant-network-model/
-├── README.md                        # Pipeline documentation and usage instructions
-├── LICENSE                          # MIT License
-├── scripts/
-│   └── [volatile_primed_network_modeling].R         # R script containing all 4 VP & naïve network routines
-└── data/
-    └── [example_or_metadata].csv    # Input data template (full dataset hosted on Figshare)
+├── README.md                          # Pipeline documentation and usage instructions
+├── LICENSE                            # MIT License
+└── volatile_primed_network_modeling.R # R script containing all 4 VP & naïve network routines
 ```
 
 ---
@@ -85,18 +82,19 @@ vp-plant-network-model/
 
 1. Clone this repository:
    ```bash
-   git clone https://github.com[your-username]/vp-plant-network-model.git
+   git clone https://github.com
    cd vp-plant-network-model
    ```
-2. Download the processed pot-level multi-omics source tables from Figshare (`https://doi.org.[XXXXXXX]`) and place them in the `data/` directory.
-3. Open and run `scripts/[your_script_name].R` in R / RStudio (or via terminal):
+2. Download the processed pot-level multi-omics source tables from Figshare (`https://doi.org.[XXXXXXX]`) and place them in the working directory.
+3. Open and run `volatile_primed_network_modeling.R` in R / RStudio (or via terminal):
    ```bash
-   Rscript scripts/[volatile_primed_network_modeling].R
+   Rscript volatile_primed_network_modeling.R
    ```
-4. **Outputs:** Generates full saturated post-LASSO OLS edge tables and filtered significant-interaction edge lists ($\alpha = 0.05$) separately for **VP plants (pooled)** and **naïve plants**, alongside ranked lists of the top 15 ASV and top 20 NMF gene drivers.
+4. **Outputs:** Generates full saturated post-LASSO OLS edge tables and filtered significant-interaction edge lists (α = 0.05) separately for **VP plants (pooled)** and **naïve plants**, alongside ranked lists of the top 15 ASV and top 20 NMF gene drivers.
 
 ---
 
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+
