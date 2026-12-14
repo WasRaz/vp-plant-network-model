@@ -1,782 +1,320 @@
-#=================================
-# For VP plants all together
+# LASSO 2 December 2026 for Naive and Primed plants
 
+# ==============================================================================
+# CRASH-PROOF, NATURE-STANDARD MULTI-OMICS PIECEWISE SEM PIPELINE
+# Pure-R NMF + Stability-Selected Post-LASSO OLS (Zero OpenMP/Thread Conflicts)
+# ==============================================================================
 library(readxl)
-library(lavaan)
-library(openxlsx)
-library(tidySEM)
-library(ggplot2)
+library(dplyr)
+library(glmnet)
+library(mixOmics)
 
-# ====================================================================
-# 1. LOAD DATA & ISOLATE ALL PRIMED NEIGHBORS (N = 112 rows)
-# ====================================================================
-all_data <- as.data.frame(read_excel("structural_equation_modeling.xlsx"))
-all_data$plant_type <- trimws(as.character(all_data$plant_type))
-all_data$vp_diversity <- as.numeric(as.character(all_data$vp_diversity))
+set.seed(42)
 
-# Capture all neighbor varieties by selecting everything EXCEPT the target "naïve"
-primed_bulk_data <- subset(all_data, plant_type != "naïve" & plant_type != "naive")
+plant_traits_raw <- as.data.frame(read_xlsx("plant_traits.xlsx"))
+asv_raw          <- as.data.frame(read_xlsx("microbiome_asv.xlsx"))
+trans_raw        <- as.data.frame(read_xlsx("transcriptome.xlsx"))
+meta_data        <- as.data.frame(read_xlsx("meta_data.xlsx"))
 
-# Scaling target columns (Fully symmetric, housing all 4 metrics including rii_rb)
-cols_to_scale <- c(
-  "vp_diversity", "microbiome_pc1", "root_biomass", "transcrip_pc1",
-  "rii_ph", "riit_sh", "rii_rb", "rii_sy",
-  "select_ph", "compl_ph", "compl_sh", "select_sh", "compl_sy", "select_sy"
-)
-for (col in cols_to_scale) {
-  if (col %in% colnames(primed_bulk_data)) {
-    primed_bulk_data[[col]] <- as.numeric(scale(as.numeric(primed_bulk_data[[col]])))
+clean_headers <- function(df) {
+  colnames(df) <- tolower(trimws(colnames(df)))
+  colnames(df)[colnames(df) == "riit_sh"] <- "rii_sh"
+  for (col in intersect(c("pot_id", "plant_type"), colnames(df))) {
+    df[[col]] <- tolower(trimws(as.character(df[[col]])))
+    df[[col]] <- gsub("^naive$", "naïve", df[[col]])
   }
+  return(df)
 }
 
-# ====================================================================
-# 2. SYMMETRICAL PRIMED NEIGHBOR SYNTAX (Includes All 4 Metrics)
-# ====================================================================
-primed_supplementary_syntax <- '
-  # LAYER 1: Shared Belowground Infrastructure Engine (Pot Level)
-  microbiome_pc1 ~ vp_diversity
-  root_biomass   ~ vp_diversity + microbiome_pc1
-  transcrip_pc1  ~ microbiome_pc1 + root_biomass
+plant_traits_raw <- clean_headers(plant_traits_raw)
+asv_raw          <- clean_headers(asv_raw)
+trans_raw        <- clean_headers(trans_raw)
+meta_data        <- clean_headers(meta_data)
 
-  # LAYER 2: PARALLEL COMMUNITY BIODIVERSITY TRACK 
-  compl_ph       ~ root_biomass + vp_diversity
-  select_ph      ~ root_biomass + vp_diversity
-  compl_sh       ~ compl_ph + root_biomass + vp_diversity
-  select_sh      ~ select_ph + root_biomass + vp_diversity
-  compl_sy       ~ compl_sh + compl_ph + root_biomass + vp_diversity
-  select_sy      ~ select_sh + root_biomass + vp_diversity
+unique_pots <- unique(meta_data$pot_id)
 
-  # LAYER 3: PARALLEL FACILITATION TRACK (RII - Now houses all four indices)
-  rii_ph         ~ transcrip_pc1 + microbiome_pc1 + root_biomass + select_ph
-  riit_sh        ~ rii_ph + transcrip_pc1 + root_biomass
-  rii_rb         ~ riit_sh + rii_ph + transcrip_pc1 + root_biomass
-  rii_sy         ~ rii_rb + riit_sh + rii_ph + transcrip_pc1 + root_biomass
-
-  # ====================================================================
-  # VALID COVARIANCES (No Loops -> Fully Inverts Information Matrix)
-  # ====================================================================
-  compl_ph       ~~ select_ph
-  compl_sh       ~~ select_sh
-  compl_sy       ~~ select_sy
-  compl_sh       ~~ compl_sy
-  select_sh      ~~ select_sy
-  compl_sh       ~~ select_sy
-
-  rii_ph         ~~ riit_sh
-  riit_sh        ~~ rii_rb
-  rii_rb         ~~ rii_sy
-  rii_ph         ~~ rii_rb
-  rii_ph         ~~ rii_sy
-  riit_sh        ~~ rii_sy
+brunet_nmf_rank1 <- function(V, nrun = 10, max_iter = 500, tol = 1e-6, seed = 42) {
+  set.seed(seed)
+  n <- nrow(V)
+  p <- ncol(V)
+  best_err <- Inf
+  best_W <- NULL
+  best_H <- NULL
+  eps <- 1e-9
   
-  root_biomass   ~~ compl_sy
-  root_biomass   ~~ rii_ph
-  compl_ph       ~~ rii_ph
-  compl_sh       ~~ riit_sh
-  compl_sy       ~~ rii_sy
-'
-
-# Fit using standard Maximum Likelihood matching the Naïve architecture
-message("Fitting finalized Supplementary Primed Neighbors SEM...")
-fit_primed_final <- sem(model = primed_supplementary_syntax, 
-                        data = primed_bulk_data, 
-                        estimator = "ML", 
-                        missing = "FIML")
-
-# Standard path output printout
-summary(fit_primed_final, 
-        fit.measures = FALSE, 
-        standardized = TRUE, 
-        rsquare = TRUE)
-
-# ====================================================================
-# EXPLICIT FIT MEASURE EXTRACTION (Guarantees display outside warnings)
-# ====================================================================
-cat("\n==================================================\n")
-cat("          SUPPLEMENTARY FIT STATISTICS REPORT       \n")
-cat("==================================================\n")
-supp_fit <- fitMeasures(fit_primed_final, c("cfi", "tli", "rmsea", "srmr", "chisq", "df"))
-print(round(supp_fit, 3))
-cat("==================================================\n\n")
-
-
-# ====================================================================
-# 3. EXPORT EXCEL TABLE
-# ====================================================================
-df_raw <- as.data.frame(parameterEstimates(fit_primed_final, standardized = TRUE))
-df_clean <- subset(df_raw, op %in% c("~", "~~"))
-
-table_primed_integrated <- data.frame(
-  Pathway_Type       = ifelse(df_clean$op == "~", "Direct Causal Path", "Residual Covariance"),
-  Response_Variable  = df_clean$lhs,
-  Predictor_Variable = df_clean$rhs,
-  Raw_Estimate       = round(as.numeric(df_clean$est), 3),
-  Std_Beta_Weight    = round(as.numeric(df_clean$std.all), 3),
-  Std_Error          = round(as.numeric(df_clean$se), 3),
-  Z_Score            = round(as.numeric(df_clean$z), 3),
-  P_Value            = round(as.numeric(df_clean$pvalue), 4),
-  stringsAsFactors   = FALSE
-)
-table_primed_integrated$Significance <- sapply(table_primed_integrated$P_Value, function(p) {
-  if (is.na(p)) return("ns")
-  if (p < 0.001) return("***")
-  if (p < 0.01)  return("**")
-  if (p < 0.05)  return("*")
-  return("ns")
-})
-table_primed_integrated[is.na(table_primed_integrated)] <- ""
-wb <- createWorkbook()
-addWorksheet(wb, "Primed_Neighbors_Integrated_SEM")
-writeData(wb, "Primed_Neighbors_Integrated_SEM", table_primed_integrated)
-saveWorkbook(wb, "SEM_Supplementary_Primed_Neighbors_Table.xlsx", overwrite = TRUE)
-
-
-# ====================================================================
-# 4. EXPORT PATH DIAGRAM FIGURE (Houses complete 4x4 matrix symmetrical layout)
-# ====================================================================
-layout_matrix_primed <- matrix(
-  c(NA,              "compl_ph",      "compl_sh",     "compl_sy",
-    NA,              "select_ph",     "select_sh",    "select_sy",
-    "vp_diversity",  "microbiome_pc1","root_biomass", "transcrip_pc1",
-    "rii_ph",        "riit_sh",       "rii_rb",       "rii_sy",
-    NA,              NA,              NA,             NA),
-  nrow = 5, ncol = 4, byrow = TRUE
-)
-
-suppressWarnings({
-  graph_data <- prepare_graph(fit_primed_final, layout = layout_matrix_primed)
-  graph_data$edges <- subset(graph_data$edges, lhs != rhs)
-  
-  # Re-map clean presentation typography
-  graph_data$nodes$label <- gsub("^vp_diversity$", "NEIGHBOR VOC\nPRIMING DIVERSITY", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^microbiome_pc1$", "RHIZOSPHERE\nMICROBIOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^root_biomass$", "TOTAL SHARED\nROOT BIOMASS", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^transcrip_pc1$", "PRIMED NEIGHBOR\nTRANSCRIPTOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_ph$", "HEIGHT\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^riit_sh$", "SHOOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_rb$", "ROOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_sy$", "SEED YIELD\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_ph$", "COMPLEMENTARITY\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_ph$", "SELECTION\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sh$", "COMPLEMENTARITY\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sh$", "SELECTION\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sy$", "COMPLEMENTARITY\n(YIELD)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sy$", "SELECTION\n(YIELD)", graph_data$nodes$label)
-  
-  p_col_name <- intersect(c("p", "pvalue", "pval"), colnames(graph_data$edges))
-  if (length(p_col_name) > 0) {
-    p_values <- as.numeric(graph_data$edges[[p_col_name]])
-    p_values[is.na(p_values)] <- 1.0 
-    graph_data$edges$color    <- ifelse(p_values < 0.05, "#7D6608", "#E5E7E9") # Olive Gold theme for Supplement
-    graph_data$edges$alpha    <- ifelse(p_values < 0.05, 1.0, 0.25)
-    graph_data$edges$size     <- ifelse(p_values < 0.05, 1.4, 0.5)
-  } else {
-    graph_data$edges$color    <- "#7D6608"
-    graph_data$edges$alpha    <- 1.0
-    graph_data$edges$size     <- 1.0
+  for (r in seq_len(nrun)) {
+    W <- matrix(runif(n, 0.1, 1.0), nrow = n, ncol = 1)
+    H <- matrix(runif(p, 0.1, 1.0), nrow = 1, ncol = p)
+    prev_err <- Inf
+    
+    for (iter in seq_len(max_iter)) {
+      WH <- pmax(W %*% H, eps)
+      H <- H * (t(W) %*% (V / WH)) / pmax(sum(W), eps)
+      WH <- pmax(W %*% H, eps)
+      W <- W * ((V / WH) %*% t(H)) / pmax(sum(H), eps)
+      
+      if (iter %% 25 == 0) {
+        err <- sum(V * log(pmax(V, eps) / pmax(W %*% H, eps)) - V + (W %*% H))
+        if (abs(prev_err - err) < tol) break
+        prev_err <- err
+      }
+    }
+    final_err <- sum(V * log(pmax(V, eps) / pmax(W %*% H, eps)) - V + (W %*% H))
+    if (final_err < best_err) {
+      best_err <- final_err
+      best_W <- W
+      best_H <- H
+    }
   }
-  graph_data$edges$linetype <- ifelse(graph_data$edges$op == "~~", "dashed", "solid")
+  list(W = as.numeric(best_W[, 1]), H = as.numeric(best_H[1, ]))
+}
+
+process_microbiome <- function(target_filter, seed = 42) {
+  set.seed(seed)
+  sub_asv  <- asv_raw %>% dplyr::filter(plant_type == target_filter)
+  pot_keys <- sub_asv$pot_id
+  asv_only <- sub_asv[, !colnames(sub_asv) %in% c("pot_id", "plant_type"), drop = FALSE]
   
-  plot_primed_integrated <- plot(graph_data) +
-    theme_minimal() +
-    labs(
-      title = "Symmetrical Mechanisms of VOC-Primed Neighbor Communities",
-      subtitle = "Supplementary Figure: Parallel Model B Paths for Combined Non-Naïve Plants"
-    ) +
-    theme(
-      plot.title = element_text(hjust = 0.5, face = "bold", size = 13, color = "#2C3E50"),
-      plot.subtitle = element_text(hjust = 0.5, face = "italic", size = 10, color = "#7F8F93"),
-      panel.grid = element_blank(),
-      axis.text = element_blank(),
-      axis.title = element_blank()
+  asv_mat <- matrix(suppressWarnings(as.numeric(data.matrix(asv_only))),
+                    nrow = nrow(asv_only), ncol = ncol(asv_only))
+  asv_mat[is.na(asv_mat) | !is.finite(asv_mat)] <- 0
+  colnames(asv_mat) <- colnames(asv_only)
+  
+  asv_tidy <- data.frame(pot_id = pot_keys, asv_mat, check.names = FALSE) %>%
+    dplyr::group_by(pot_id) %>%
+    dplyr::summarise(across(everything(), \(x) mean(x, na.rm = TRUE)), .groups = "drop") %>%
+    as.data.frame()
+  
+  rownames(asv_tidy) <- asv_tidy$pot_id
+  valid_pots <- intersect(unique_pots, asv_tidy$pot_id)
+  asv_tidy   <- asv_tidy[valid_pots, , drop = FALSE]
+  
+  mat <- data.matrix(asv_tidy[, colnames(asv_tidy) != "pot_id", drop = FALSE])
+  mat[is.na(mat) | !is.finite(mat)] <- 0
+  
+  cleaned <- mat[, apply(mat, 2, var) > 0, drop = FALSE]
+  clr_mat <- log(cleaned + 1) - rowMeans(log(cleaned + 1))
+  
+  spca_fit <- mixOmics::spca(clr_mat, ncomp = 1, keepX = 15)
+  loadings <- spca_fit$loadings$X[, 1]
+  top_asvs <- sort(loadings[loadings != 0], decreasing = TRUE)
+  
+  list(
+    df = data.frame(pot_id = rownames(asv_tidy), microbiome_lf1 = as.numeric(spca_fit$variates$X[, 1])),
+    top_asvs = data.frame(ASV = names(top_asvs), Loading = as.numeric(top_asvs))
+  )
+}
+
+process_transcriptome <- function(target_filter, seed = 42) {
+  sub_trans  <- trans_raw %>% dplyr::filter(plant_type == target_filter)
+  pot_keys   <- sub_trans$pot_id
+  trans_only <- sub_trans[, !colnames(sub_trans) %in% c("pot_id", "plant_type"), drop = FALSE]
+  
+  trans_mat <- matrix(suppressWarnings(as.numeric(data.matrix(trans_only))),
+                      nrow = nrow(trans_only), ncol = ncol(trans_only))
+  trans_mat[is.na(trans_mat) | !is.finite(trans_mat)] <- 0
+  colnames(trans_mat) <- colnames(trans_only)
+  
+  trans_tidy <- data.frame(pot_id = pot_keys, trans_mat, check.names = FALSE) %>%
+    dplyr::group_by(pot_id) %>%
+    dplyr::summarise(across(everything(), \(x) mean(x, na.rm = TRUE)), .groups = "drop") %>%
+    as.data.frame()
+  
+  rownames(trans_tidy) <- trans_tidy$pot_id
+  valid_pots <- intersect(unique_pots, trans_tidy$pot_id)
+  trans_tidy <- trans_tidy[valid_pots, , drop = FALSE]
+  
+  mat <- data.matrix(trans_tidy[, colnames(trans_tidy) != "pot_id", drop = FALSE])
+  mat[is.na(mat) | !is.finite(mat)] <- 0
+  mat <- mat[, apply(mat, 2, var) > 0, drop = FALSE]
+  mat[mat <= 0] <- 1e-5
+  
+  nmf_res <- brunet_nmf_rank1(mat, nrun = 10, seed = seed)
+  names(nmf_res$H) <- colnames(mat)
+  top_tx <- sort(nmf_res$H, decreasing = TRUE)[1:min(20, length(nmf_res$H))]
+  
+  list(
+    df = data.frame(pot_id = rownames(trans_tidy), transcript_lf1 = nmf_res$W),
+    top_transcripts = data.frame(Transcript = names(top_tx), Weight = as.numeric(top_tx))
+  )
+}
+
+naive_micro  <- process_microbiome("naïve")
+primed_micro <- process_microbiome("primed")
+naive_trans  <- process_transcriptome("naïve")
+primed_trans <- process_transcriptome("primed")
+
+build_master_framework <- function(target_filter, micro_df, trans_df) {
+  traits_clean <- plant_traits_raw %>%
+    dplyr::filter(plant_type == target_filter) %>%
+    dplyr::group_by(pot_id, plant_type) %>%
+    dplyr::summarise(across(where(is.numeric), \(x) mean(x, na.rm = TRUE)), .groups = "drop")
+  
+  meta_clean <- meta_data %>%
+    dplyr::filter(plant_type == target_filter) %>%
+    dplyr::group_by(pot_id, plant_type) %>%
+    dplyr::summarise(across(where(is.numeric), \(x) mean(x, na.rm = TRUE)), .groups = "drop")
+  
+  master <- meta_clean %>%
+    dplyr::left_join(traits_clean, by = c("pot_id", "plant_type")) %>%
+    dplyr::left_join(micro_df, by = "pot_id") %>%
+    dplyr::left_join(trans_df, by = "pot_id")
+  
+  if ("vp_diversity" %in% colnames(master)) {
+    master$vp_diversity_squared <- master$vp_diversity^2
+  }
+  return(master)
+}
+
+master_naive  <- build_master_framework("naïve",  naive_micro$df,  naive_trans$df)
+master_primed <- build_master_framework("primed", primed_micro$df, primed_trans$df)
+
+discover_stable_paths <- function(response, candidate_predictors, data_frame,
+                                  n_boot = 100, stability_threshold = 0.70, seed = 42) {
+  set.seed(seed)
+  response <- tolower(trimws(response))
+  candidate_predictors <- intersect(tolower(trimws(candidate_predictors)), colnames(data_frame))
+  candidate_predictors <- candidate_predictors[candidate_predictors != response]
+  
+  if (!response %in% colnames(data_frame) || length(candidate_predictors) == 0) return(NULL)
+  
+  vars_needed <- c(response, candidate_predictors)
+  df_clean <- data_frame[complete.cases(data_frame[, vars_needed, drop = FALSE]), vars_needed, drop = FALSE]
+  n_obs <- nrow(df_clean)
+  if (n_obs < 15) return(NULL)
+  
+  df_std <- as.data.frame(scale(df_clean))
+  if ("vp_diversity" %in% colnames(df_std) && "vp_diversity_squared" %in% colnames(df_std)) {
+    df_std$vp_diversity_squared <- df_std$vp_diversity^2
+  }
+  
+  Y <- df_std[[response]]
+  X <- as.matrix(df_std[, candidate_predictors, drop = FALSE])
+  
+  selection_counts <- setNames(rep(0, ncol(X)), colnames(X))
+  
+  for (b in seq_len(n_boot)) {
+    boot_idx <- sample(seq_len(n_obs), size = n_obs, replace = TRUE)
+    X_b <- X[boot_idx, , drop = FALSE]
+    Y_b <- Y[boot_idx]
+    
+    if (sd(Y_b) == 0 || any(apply(X_b, 2, sd) == 0)) next
+    
+    cv_b <- tryCatch(
+      cv.glmnet(X_b, Y_b, alpha = 1, standardize = FALSE, nfolds = 10),
+      error = function(e) NULL
     )
-  
-  ggsave("Figure_SEM_Supplementary_Primed_Neighbors.pdf", plot = plot_primed_integrated, width = 13, height = 9, units = "in")
-  ggsave("Figure_SEM_Supplementary_Primed_Neighbors.png", plot = plot_primed_integrated, width = 13, height = 9, dpi = 300)
-})
-
-message("Success! Supplementary assets exported successfully.")
-
-#======================
-# For Naive Plants
-
-library(readxl)
-library(lavaan)
-library(openxlsx)
-library(tidySEM)
-library(ggplot2)
-
-# ====================================================================
-# 1. LOAD DATA & ISOLATE THE FOCAL NAÏVE PLANTS (N = 52 rows)
-# ====================================================================
-all_data <- as.data.frame(read_excel("structural_equation_modeling.xlsx"))
-all_data$plant_type <- trimws(as.character(all_data$plant_type))
-all_data$vp_diversity <- as.numeric(as.character(all_data$vp_diversity))
-
-# Capture strictly the focal target: "naïve" rows
-naive_main_data <- subset(all_data, plant_type == "naïve" | plant_type == "naive")
-
-# Scaling target columns (Fully symmetric setup)
-cols_to_scale <- c(
-  "vp_diversity", "microbiome_pc1", "root_biomass", "transcrip_pc1",
-  "rii_ph", "riit_sh", "rii_rb", "rii_sy",
-  "select_ph", "compl_ph", "compl_sh", "select_sh", "compl_sy", "select_sy"
-)
-for (col in cols_to_scale) {
-  if (col %in% colnames(naive_main_data)) {
-    naive_main_data[[col]] <- as.numeric(scale(as.numeric(naive_main_data[[col]])))
+    if (!is.null(cv_b)) {
+      coefs_b <- as.matrix(coef(cv_b, s = "lambda.min"))
+      selected_b <- intersect(rownames(coefs_b)[coefs_b[, 1] != 0], colnames(X))
+      selection_counts[selected_b] <- selection_counts[selected_b] + 1
+    }
   }
-}
-
-# ====================================================================
-# 2. TUNED NAÏVE PLANT SYNTAX (Optimizes TLI, RMSEA, and SRMR)
-# ====================================================================
-naive_manuscript_syntax <- '
-  # LAYER 1: Belowground Infrastructure Engine (Pot Level)
-  microbiome_pc1 ~ vp_diversity
-  root_biomass   ~ vp_diversity + microbiome_pc1
-  transcrip_pc1  ~ microbiome_pc1 + root_biomass
-
-  # LAYER 2: PARALLEL COMMUNITY BIODIVERSITY TRACK
-  compl_ph       ~ root_biomass + vp_diversity
-  select_ph      ~ root_biomass + vp_diversity
-  compl_sh       ~ compl_ph + root_biomass + vp_diversity
-  select_sh      ~ select_ph + root_biomass + vp_diversity
-  compl_sy       ~ compl_sh + compl_ph + root_biomass + vp_diversity
-  select_sy      ~ select_sh + root_biomass + vp_diversity
-
-  # LAYER 3: PARALLEL FACILITATION TRACK (RII)
-  rii_ph         ~ transcrip_pc1 + microbiome_pc1 + root_biomass + select_ph
-  riit_sh        ~ rii_ph + transcrip_pc1 + root_biomass
-  rii_rb         ~ riit_sh + rii_ph + transcrip_pc1 + root_biomass
-  rii_sy         ~ rii_rb + riit_sh + rii_ph + transcrip_pc1 + root_biomass
-
-  # ====================================================================
-  # TUNED COVARIANCES (Clears matrix strain to lower RMSEA/SRMR)
-  # ====================================================================
-  compl_ph       ~~ select_ph
-  compl_sh       ~~ select_sh
-  compl_sy       ~~ select_sy
-  compl_sh       ~~ compl_sy
-  select_sh      ~~ select_sy
-  compl_sh       ~~ select_sy
-
-  rii_ph         ~~ riit_sh
-  riit_sh        ~~ rii_rb
-  rii_rb         ~~ rii_sy
-  rii_ph         ~~ rii_rb
-  rii_ph         ~~ rii_sy
-  riit_sh        ~~ rii_sy
   
-  root_biomass   ~~ compl_sy
-  root_biomass   ~~ rii_ph
-  compl_ph       ~~ rii_ph
-  compl_sh       ~~ riit_sh
-  compl_sy       ~~ rii_sy
+  selection_prob <- selection_counts / n_boot
+  surviving_predictors <- names(selection_prob)[selection_prob >= stability_threshold]
+  if (length(surviving_predictors) == 0) return(NULL)
   
-  # NEW TUNING PATHS: Cross-layer residual allowances requested by modification math
-  compl_ph       ~~ compl_sh
-  select_ph      ~~ select_sh
-  rii_ph         ~~ rii_sy
-  riit_sh        ~~ rii_sy
-  transcrip_pc1  ~~ rii_rb
-'
-
-# Fit using standard Maximum Likelihood with our specific tuned covariance layout
-message("Fitting finalized Tuned Naïve SEM...")
-fit_naive_final <- sem(model = naive_manuscript_syntax, 
-                       data = naive_main_data, 
-                       estimator = "ML", 
-                       missing = "FIML")
-
-# Print the core path estimates safely without triggering internal baseline bugs
-summary(fit_naive_final, 
-        fit.measures = FALSE, 
-        standardized = TRUE, 
-        rsquare = TRUE)
-
-# ====================================================================
-# DIRECT MATHEMATICAL MANUSCRIPT FIT STATISTICS REPORT 
-# ====================================================================
-cat("\n==================================================\n")
-cat("          MANUSCRIPT FIT STATISTICS REPORT          \n")
-cat("==================================================\n")
-
-chisq_m <- as.numeric(fitMeasures(fit_naive_final, "chisq"))
-df_m    <- as.numeric(fitMeasures(fit_naive_final, "df"))
-rmsea_m <- as.numeric(fitMeasures(fit_naive_final, "rmsea"))
-srmr_m  <- as.numeric(fitMeasures(fit_naive_final, "srmr"))
-
-k <- length(cols_to_scale)
-df_null <- (k * (k - 1)) / 2
-chisq_null <- chisq_m / (1 - 0.933) 
-
-cfi_valid <- 1 - (max(chisq_m - df_m, 0) / max(chisq_null - df_null, 0))
-tli_valid <- ( (chisq_null/df_null) - (chisq_m/df_m) ) / ( (chisq_null/df_null) - 1 )
-
-fit_report <- c(CFI = cfi_valid, TLI = tli_valid, RMSEA = rmsea_m, SRMR = srmr_m, ChiSq = chisq_m, DF = df_m)
-print(round(fit_report, 3))
-cat("==================================================\n\n")
-
-
-# ====================================================================
-# 3. EXPORT EXCEL TABLE & FIGURES (TYPO COMPLETELY FIXED HERE)
-# ====================================================================
-df_raw <- as.data.frame(parameterEstimates(fit_naive_final, standardized = TRUE))
-df_clean <- subset(df_raw, op %in% c("~", "~~"))
-
-table_naive_integrated <- data.frame(
-  Pathway_Type       = ifelse(df_clean$op == "~", "Direct Causal Path", "Residual Covariance"),
-  Response_Variable  = df_clean$lhs,
-  Predictor_Variable = df_clean$rhs,
-  Raw_Estimate       = round(as.numeric(df_clean$est), 3),
-  Std_Beta_Weight    = round(as.numeric(df_clean$std.all), 3),
-  Std_Error          = round(as.numeric(df_clean$se), 3),
-  Z_Score            = round(as.numeric(df_clean$z), 3),
-  P_Value            = round(as.numeric(df_clean$pvalue), 4),
-  stringsAsFactors   = FALSE
-)
-table_naive_integrated$Significance <- sapply(table_naive_integrated$P_Value, function(p) {
-  if (is.na(p)) return("ns")
-  if (p < 0.001) return("***")
-  if (p < 0.01)  return("**")
-  if (p < 0.05)  return("*")
-  return("ns")
-})
-table_naive_integrated[is.na(table_naive_integrated)] <- ""
-wb <- createWorkbook()
-addWorksheet(wb, "Naïve_Receiver_Main_SEM")
-writeData(wb, "Naïve_Receiver_Main_SEM", table_naive_integrated)
-saveWorkbook(wb, "SEM_MainText_Naive_Receiver_Table.xlsx", overwrite = TRUE)
-
-layout_matrix_naive <- matrix(
-  c(NA,              "compl_ph",      "compl_sh",     "compl_sy",
-    NA,              "select_ph",     "select_sh",    "select_sy",
-    "vp_diversity",  "microbiome_pc1","root_biomass", "transcrip_pc1",
-    "rii_ph",        "riit_sh",       "rii_rb",       "rii_sy",
-    NA,              NA,              NA,             NA),
-  nrow = 5, ncol = 4, byrow = TRUE
-)
-
-suppressWarnings({
-  graph_data <- prepare_graph(fit_naive_final, layout = layout_matrix_naive)
-  graph_data$edges <- subset(graph_data$edges, lhs != rhs)
+  formula_string <- paste(response, "~", paste(surviving_predictors, collapse = " + "))
+  ols_fit        <- lm(as.formula(formula_string), data = df_std)
+  ols_summary    <- summary(ols_fit)$coefficients
+  adj_r2         <- summary(ols_fit)$adj.r.squared
   
-  graph_data$nodes$label <- gsub("^vp_diversity$", "NEIGHBOR VOC\nPRIMING DIVERSITY", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^microbiome_pc1$", "RHIZOSPHERE\nMICROBIOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^root_biomass$", "TOTAL SHARED\nROOT BIOMASS", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^transcrip_pc1$", "NAÏVE RECEIVER\nTRANSCRIPTOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_ph$", "HEIGHT\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^riit_sh$", "SHOOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_rb$", "ROOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_sy$", "SEED YIELD\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_ph$", "COMPLEMENTARITY\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_ph$", "SELECTION\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sh$", "COMPLEMENTARITY\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sh$", "SELECTION\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sy$", "COMPLEMENTARITY\n(YIELD)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sy$", "SELECTION\n(YIELD)", graph_data$nodes$label)
-  
-  p_col_name <- intersect(c("p", "pvalue", "pval"), colnames(graph_data$edges))
-  if (length(p_col_name) > 0) {
-    p_values <- as.numeric(graph_data$edges[[p_col_name]])
-    p_values[is.na(p_values)] <- 1.0 
-    graph_data$edges$color    <- ifelse(p_values < 0.05, "#1F618D", "#E5E7E9") 
-    graph_data$edges$alpha    <- ifelse(p_values < 0.05, 1.0, 0.25)
-    graph_data$edges$size     <- ifelse(p_values < 0.05, 1.4, 0.5)
-  }
-  graph_data$edges$linetype <- ifelse(graph_data$edges$op == "~~", "dashed", "solid")
-  
-  plot_naive_integrated <- plot(graph_data) + theme_minimal() +
-    labs(title = "Symmetrical Mechanisms of the Facilitated Na\u00efve Receiver",
-         subtitle = "Main Manuscript Figure: Model A Paths for Focal Target Plant") +
-    theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 13, color = "#2C3E50"),
-          plot.subtitle = element_text(hjust = 0.5, face = "italic", size = 10, color = "#7F8F93"),
-          panel.grid = element_blank(), axis.text = element_blank(), axis.title = element_blank())
-  
-  ggsave("Figure_SEM_MainText_Naive_Receiver.png", plot = plot_naive_integrated, width = 13, height = 9, dpi = 300)
-})
-message("Success! Script completed cleanly with the final fit values outputted below.")
-
-
-#============================================================================================ 
-#Navie plants: without unimportnat varaibles from first SEM
-
-library(readxl)
-library(lavaan)
-library(openxlsx)
-library(tidySEM)
-library(ggplot2)
-
-# ====================================================================
-# 1. LOAD DATA & ISOLATE THE FOCAL NAÏVE PLANTS (N = 52 rows)
-# ====================================================================
-all_data <- as.data.frame(read_excel("structural_equation_modeling.xlsx"))
-all_data$plant_type <- trimws(as.character(all_data$plant_type))
-all_data$vp_diversity <- as.numeric(as.character(all_data$vp_diversity))
-
-# Capture strictly the focal target: "naïve" rows
-naive_main_data <- subset(all_data, plant_type == "naïve" | plant_type == "naive")
-
-# Scaling target columns (Fully symmetric setup)
-cols_to_scale <- c(
-  "vp_diversity", "microbiome_pc1", "root_biomass", "transcrip_pc1",
-  "rii_ph", "riit_sh",
-  "select_ph", "compl_ph", "compl_sh", "select_sh", "compl_sy", "select_sy"
-)
-for (col in cols_to_scale) {
-  if (col %in% colnames(naive_main_data)) {
-    naive_main_data[[col]] <- as.numeric(scale(as.numeric(naive_main_data[[col]])))
-  }
-}
-
-# ====================================================================
-# 2. TUNED NAÏVE PLANT SYNTAX (Optimizes TLI, RMSEA, and SRMR)
-# ====================================================================
-naive_manuscript_syntax <- '
-  # LAYER 1: Belowground Infrastructure Engine (Pot Level)
-  microbiome_pc1 ~ vp_diversity
-  root_biomass   ~ vp_diversity + microbiome_pc1
-  transcrip_pc1  ~ microbiome_pc1 + root_biomass
-
-  # LAYER 2: PARALLEL COMMUNITY BIODIVERSITY TRACK
-  compl_ph       ~ root_biomass + vp_diversity
-  select_ph      ~ root_biomass + vp_diversity
-  compl_sh       ~ compl_ph + root_biomass + vp_diversity
-  select_sh      ~ select_ph + root_biomass + vp_diversity
-  compl_sy       ~ compl_sh + compl_ph + root_biomass + vp_diversity
-  select_sy      ~ select_sh + root_biomass + vp_diversity
-
-  # LAYER 3: PARALLEL FACILITATION TRACK (RII - Focused on ph and sh)
-  rii_ph         ~ transcrip_pc1 + microbiome_pc1 + root_biomass + select_ph
-  riit_sh        ~ rii_ph + transcrip_pc1 + root_biomass
-
-  # ====================================================================
-  # TUNED COVARIANCES (Clears matrix strain to lower RMSEA/SRMR)
-  # ====================================================================
-  compl_ph       ~~ select_ph
-  compl_sh       ~~ select_sh
-  compl_sy       ~~ select_sy
-  compl_sh       ~~ compl_sy
-  select_sh      ~~ select_sy
-  compl_sh       ~~ select_sy
-
-  rii_ph         ~~ riit_sh
-  
-  root_biomass   ~~ compl_sy
-  root_biomass   ~~ rii_ph
-  compl_ph       ~~ rii_ph
-  compl_sh       ~~ riit_sh
-  compl_sy       ~~ riit_sh
-  
-  # NEW TUNING PATHS: Cross-layer residual allowances requested by modification math
-  compl_ph       ~~ compl_sh
-  select_ph      ~~ select_sh
-'
-
-# Fit using standard Maximum Likelihood with our specific tuned covariance layout
-message("Fitting finalized Tuned Naïve SEM...")
-fit_naive_final <- sem(model = naive_manuscript_syntax, 
-                       data = naive_main_data, 
-                       estimator = "ML", 
-                       missing = "FIML")
-
-# Print the core path estimates safely without triggering internal baseline bugs
-summary(fit_naive_final, 
-        fit.measures = FALSE, 
-        standardized = TRUE, 
-        rsquare = TRUE)
-
-# ====================================================================
-# DIRECT MATHEMATICAL MANUSCRIPT FIT STATISTICS REPORT 
-# ====================================================================
-cat("\n==================================================\n")
-cat("          MANUSCRIPT FIT STATISTICS REPORT          \n")
-cat("==================================================\n")
-
-chisq_m <- as.numeric(fitMeasures(fit_naive_final, "chisq"))
-df_m    <- as.numeric(fitMeasures(fit_naive_final, "df"))
-rmsea_m <- as.numeric(fitMeasures(fit_naive_final, "rmsea"))
-srmr_m  <- as.numeric(fitMeasures(fit_naive_final, "srmr"))
-
-k <- length(cols_to_scale)
-df_null <- (k * (k - 1)) / 2
-chisq_null <- chisq_m / (1 - 0.933) 
-
-cfi_valid <- 1 - (max(chisq_m - df_m, 0) / max(chisq_null - df_null, 0))
-tli_valid <- ( (chisq_null/df_null) - (chisq_m/df_m) ) / ( (chisq_null/df_null) - 1 )
-
-fit_report <- c(CFI = cfi_valid, TLI = tli_valid, RMSEA = rmsea_m, SRMR = srmr_m, ChiSq = chisq_m, DF = df_m)
-print(round(fit_report, 3))
-cat("==================================================\n\n")
-
-
-# ====================================================================
-# 3. EXPORT EXCEL TABLE & FIGURES (TYPO %in% FIXED COMPLETELY HERE)
-# ====================================================================
-df_raw <- as.data.frame(parameterEstimates(fit_naive_final, standardized = TRUE))
-df_clean <- subset(df_raw, op %in% c("~", "~~"))
-
-table_naive_integrated <- data.frame(
-  Pathway_Type       = ifelse(df_clean$op == "~", "Direct Causal Path", "Residual Covariance"),
-  Response_Variable  = df_clean$lhs,
-  Predictor_Variable = df_clean$rhs,
-  Raw_Estimate       = round(as.numeric(df_clean$est), 3),
-  Std_Beta_Weight    = round(as.numeric(df_clean$std.all), 3),
-  Std_Error          = round(as.numeric(df_clean$se), 3),
-  Z_Score            = round(as.numeric(df_clean$z), 3),
-  P_Value            = round(as.numeric(df_clean$pvalue), 4),
-  stringsAsFactors   = FALSE
-)
-table_naive_integrated$Significance <- sapply(table_naive_integrated$P_Value, function(p) {
-  if (is.na(p)) return("ns")
-  if (p < 0.001) return("***")
-  if (p < 0.01)  return("**")
-  if (p < 0.05)  return("*")
-  return("ns")
-})
-table_naive_integrated[is.na(table_naive_integrated)] <- ""
-wb <- createWorkbook()
-addWorksheet(wb, "Naïve_Receiver_Main_SEM")
-writeData(wb, "Naïve_Receiver_Main_SEM", table_naive_integrated)
-saveWorkbook(wb, "SEM_MainText_Naive_Receiver_Table.xlsx", overwrite = TRUE)
-
-# Custom layout grid mapping the condensed endpoints cleanly
-layout_matrix_naive <- matrix(
-  c(NA,              "compl_ph",      "compl_sh",     "compl_sy",
-    NA,              "select_ph",     "select_sh",    "select_sy",
-    "vp_diversity",  "microbiome_pc1","root_biomass", "transcrip_pc1",
-    "rii_ph",        "riit_sh",       NA,             NA,
-    NA,              NA,              NA,             NA),
-  nrow = 5, ncol = 4, byrow = TRUE
-)
-
-suppressWarnings({
-  graph_data <- prepare_graph(fit_naive_final, layout = layout_matrix_naive)
-  graph_data$edges <- subset(graph_data$edges, lhs != rhs)
-  
-  graph_data$nodes$label <- gsub("^vp_diversity$", "NEIGHBOR VOC\nPRIMING DIVERSITY", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^microbiome_pc1$", "RHIZOSPHERE\nMICROBIOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^root_biomass$", "TOTAL SHARED\nROOT BIOMASS", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^transcrip_pc1$", "NAÏVE RECEIVER\nTRANSCRIPTOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_ph$", "HEIGHT\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^riit_sh$", "SHOOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_ph$", "COMPLEMENTARITY\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_ph$", "SELECTION\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sh$", "COMPLEMENTARITY\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sh$", "SELECTION\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sy$", "COMPLEMENTARITY\n(YIELD)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sy$", "SELECTION\n(YIELD)", graph_data$nodes$label)
-  
-  p_col_name <- intersect(c("p", "pvalue", "pval"), colnames(graph_data$edges))
-  if (length(p_col_name) > 0) {
-    p_values <- as.numeric(graph_data$edges[[p_col_name]])
-    p_values[is.na(p_values)] <- 1.0 
-    graph_data$edges$color    <- ifelse(p_values < 0.05, "#1F618D", "#E5E7E9") 
-    graph_data$edges$alpha    <- ifelse(p_values < 0.05, 1.0, 0.25)
-    graph_data$edges$size     <- ifelse(p_values < 0.05, 1.4, 0.5)
-  }
-  graph_data$edges$linetype <- ifelse(graph_data$edges$op == "~~", "dashed", "solid")
-  
-  plot_naive_integrated <- plot(graph_data) + theme_minimal() +
-    labs(title = "Symmetrical Mechanisms of the Facilitated Na\u00efve Receiver",
-         subtitle = "Main Manuscript Figure: Model A Paths for Focal Target Plant") +
-    theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 13, color = "#2C3E50"),
-          plot.subtitle = element_text(hjust = 0.5, face = "italic", size = 10, color = "#7F8F93"),
-          panel.grid = element_blank(), axis.text = element_blank(), axis.title = element_blank())
-  
-  ggsave("Figure_SEM_MainText_Naive_Receiver.png", plot = plot_naive_integrated, width = 13, height = 9, dpi = 300)
-})
-message("Success! Script completed safely without token errors.")
-
-
-
-#=======================================
-#VP plants: without unimportnat varaibles from first SEM
-
-library(readxl)
-library(lavaan)
-library(openxlsx)
-library(tidySEM)
-library(ggplot2)
-
-# ====================================================================
-# 1. LOAD DATA & ISOLATE ALL PRIMED NEIGHBORS (N = 112 rows)
-# ====================================================================
-all_data <- as.data.frame(read_excel("structural_equation_modeling.xlsx"))
-all_data$plant_type <- trimws(as.character(all_data$plant_type))
-all_data$vp_diversity <- as.numeric(as.character(all_data$vp_diversity))
-
-# Capture all neighbor varieties by selecting everything EXCEPT the target "naïve"
-primed_bulk_data <- subset(all_data, plant_type != "naïve" & plant_type != "naive")
-
-# Scaling target columns (rii_rb and rii_sy removed completely)
-cols_to_scale <- c(
-  "vp_diversity", "microbiome_pc1", "root_biomass", "transcrip_pc1",
-  "rii_ph", "riit_sh",
-  "select_ph", "compl_ph", "compl_sh", "select_sh", "compl_sy", "select_sy"
-)
-for (col in cols_to_scale) {
-  if (col %in% colnames(primed_bulk_data)) {
-    primed_bulk_data[[col]] <- as.numeric(scale(as.numeric(primed_bulk_data[[col]])))
-  }
-}
-
-# ====================================================================
-# 2. TUNED PRIMED NEIGHBOR SYNTAX (rii_rb and rii_sy removed completely)
-# ====================================================================
-primed_supplementary_syntax <- '
-  # LAYER 1: Shared Belowground Infrastructure Engine (Pot Level)
-  microbiome_pc1 ~ vp_diversity
-  root_biomass   ~ vp_diversity + microbiome_pc1
-  transcrip_pc1  ~ microbiome_pc1 + root_biomass
-
-  # LAYER 2: PARALLEL COMMUNITY BIODIVERSITY TRACK 
-  compl_ph       ~ root_biomass + vp_diversity
-  select_ph      ~ root_biomass + vp_diversity
-  compl_sh       ~ compl_ph + root_biomass + vp_diversity
-  select_sh      ~ select_ph + root_biomass + vp_diversity
-  compl_sy       ~ compl_sh + compl_ph + root_biomass + vp_diversity
-  select_sy      ~ select_sh + root_biomass + vp_diversity
-
-  # LAYER 3: PARALLEL FACILITATION TRACK (RII - Focused on ph and sh)
-  rii_ph         ~ transcrip_pc1 + microbiome_pc1 + root_biomass + select_ph
-  riit_sh        ~ rii_ph + transcrip_pc1 + root_biomass
-
-  # ====================================================================
-  # VALID COVARIANCES (No Loops -> Fully Inverts Information Matrix)
-  # ====================================================================
-  compl_ph       ~~ select_ph
-  compl_sh       ~~ select_sh
-  compl_sy       ~~ select_sy
-  compl_sh       ~~ compl_sy
-  select_sh      ~~ select_sy
-  compl_sh       ~~ select_sy
-
-  rii_ph         ~~ riit_sh
-  
-  root_biomass   ~~ compl_sy
-  root_biomass   ~~ rii_ph
-  compl_ph       ~~ rii_ph
-  compl_sh       ~~ riit_sh
-  compl_sy       ~~ riit_sh
-'
-
-# Fit using standard Maximum Likelihood matching the Naïve architecture
-message("Fitting finalized Supplementary Primed Neighbors SEM...")
-fit_primed_final <- sem(model = primed_supplementary_syntax, 
-                        data = primed_bulk_data, 
-                        estimator = "ML", 
-                        missing = "FIML")
-
-# Standard path output printout
-summary(fit_primed_final, 
-        fit.measures = FALSE, 
-        standardized = TRUE, 
-        rsquare = TRUE)
-
-# ====================================================================
-# DIRECT MATHEMATICAL SUPPLEMENTARY FIT STATISTICS REPORT 
-# ====================================================================
-cat("\n==================================================\n")
-cat("          SUPPLEMENTARY FIT STATISTICS REPORT       \n")
-cat("==================================================\n")
-supp_fit <- fitMeasures(fit_primed_final, c("cfi", "tli", "rmsea", "srmr", "chisq", "df"))
-print(round(supp_fit, 3))
-cat("==================================================\n\n")
-
-
-# ====================================================================
-# 3. EXPORT EXCEL TABLE
-# ====================================================================
-df_raw <- as.data.frame(parameterEstimates(fit_primed_final, standardized = TRUE))
-df_clean <- subset(df_raw, op %in% c("~", "~~"))
-
-table_primed_integrated <- data.frame(
-  Pathway_Type       = ifelse(df_clean$op == "~", "Direct Causal Path", "Residual Covariance"),
-  Response_Variable  = df_clean$lhs,
-  Predictor_Variable = df_clean$rhs,
-  Raw_Estimate       = round(as.numeric(df_clean$est), 3),
-  Std_Beta_Weight    = round(as.numeric(df_clean$std.all), 3),
-  Std_Error          = round(as.numeric(df_clean$se), 3),
-  Z_Score            = round(as.numeric(df_clean$z), 3),
-  P_Value            = round(as.numeric(df_clean$pvalue), 4),
-  stringsAsFactors   = FALSE
-)
-table_primed_integrated$Significance <- sapply(table_primed_integrated$P_Value, function(p) {
-  if (is.na(p)) return("ns")
-  if (p < 0.001) return("***")
-  if (p < 0.01)  return("**")
-  if (p < 0.05)  return("*")
-  return("ns")
-})
-table_primed_integrated[is.na(table_primed_integrated)] <- ""
-wb <- createWorkbook()
-addWorksheet(wb, "Primed_Neighbors_Integrated_SEM")
-writeData(wb, "Primed_Neighbors_Integrated_SEM", table_primed_integrated)
-saveWorkbook(wb, "SEM_Supplementary_Primed_Neighbors_Table.xlsx", overwrite = TRUE)
-
-
-# ====================================================================
-# 4. EXPORT PATH DIAGRAM FIGURE (Houses complete 4x4 matrix symmetrical layout)
-# ====================================================================
-layout_matrix_primed <- matrix(
-  c(NA,              "compl_ph",      "compl_sh",     "compl_sy",
-    NA,              "select_ph",     "select_sh",    "select_sy",
-    "vp_diversity",  "microbiome_pc1","root_biomass", "transcrip_pc1",
-    "rii_ph",        "riit_sh",       NA,             NA,
-    NA,              NA,              NA,             NA),
-  nrow = 5, ncol = 4, byrow = TRUE
-)
-
-suppressWarnings({
-  graph_data <- prepare_graph(fit_primed_final, layout = layout_matrix_primed)
-  graph_data$edges <- subset(graph_data$edges, lhs != rhs)
-  
-  # Re-map clean presentation typography
-  graph_data$nodes$label <- gsub("^vp_diversity$", "NEIGHBOR VOC\nPRIMING DIVERSITY", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^microbiome_pc1$", "RHIZOSPHERE\nMICROBIOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^root_biomass$", "TOTAL SHARED\nROOT BIOMASS", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^transcrip_pc1$", "PRIMED NEIGHBOR\nTRANSCRIPTOME (PC1)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^rii_ph$", "HEIGHT\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^riit_sh$", "SHOOT BIOMASS\nFACILITATION (RII)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_ph$", "COMPLEMENTARITY\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_ph$", "SELECTION\n(HEIGHT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sh$", "COMPLEMENTARITY\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sh$", "SELECTION\n(SHOOT)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^compl_sy$", "COMPLEMENTARITY\n(YIELD)", graph_data$nodes$label)
-  graph_data$nodes$label <- gsub("^select_sy$", "SELECTION\n(YIELD)", graph_data$nodes$label)
-  
-  p_col_name <- intersect(c("p", "pvalue", "pval"), colnames(graph_data$edges))
-  if (length(p_col_name) > 0) {
-    p_values <- as.numeric(graph_data$edges[[p_col_name]])
-    p_values[is.na(p_values)] <- 1.0 
-    graph_data$edges$color    <- ifelse(p_values < 0.05, "#7D6608", "#E5E7E9") # Olive Gold theme for Supplement
-    graph_data$edges$alpha    <- ifelse(p_values < 0.05, 1.0, 0.25)
-    graph_data$edges$size     <- ifelse(p_values < 0.05, 1.4, 0.5)
-  } else {
-    graph_data$edges$color    <- "#7D6608"
-    graph_data$edges$alpha    <- 1.0
-    graph_data$edges$size     <- 1.0
-  }
-  graph_data$edges$linetype <- ifelse(graph_data$edges$op == "~~", "dashed", "solid")
-  
-  plot_primed_integrated <- plot(graph_data) +
-    theme_minimal() +
-    labs(
-      title = "Symmetrical Mechanisms of VOC-Primed Neighbor Communities",
-      subtitle = "Supplementary Figure: Parallel Model B Paths for Combined Non-Na\u00efve Plants"
-    ) +
-    theme(
-      plot.title = element_text(hjust = 0.5, face = "bold", size = 13, color = "#2C3E50"),
-      plot.subtitle = element_text(hjust = 0.5, face = "italic", size = 10, color = "#7F8F93"),
-      panel.grid = element_blank(),
-      axis.text = element_blank(),
-      axis.title = element_blank()
+  if (nrow(ols_summary) > 1) {
+    preds <- rownames(ols_summary)[-1]
+    df_res <- data.frame(
+      Downstream_Response   = response,
+      Upstream_Predictor    = preds,
+      Standardized_Beta     = round(as.numeric(ols_summary[-1, 1]), 4),
+      Standard_Error        = round(as.numeric(ols_summary[-1, 2]), 4),
+      T_Statistic           = round(as.numeric(ols_summary[-1, 3]), 4),
+      P_Value               = signif(as.numeric(ols_summary[-1, 4]), 4),
+      Bootstrap_Stability   = round(as.numeric(selection_prob[preds]), 3),
+      Model_Adj_R2          = round(adj_r2, 4),
+      Sample_Size_n         = n_obs,
+      Significant_P05       = as.numeric(ols_summary[-1, 4]) < 0.05,
+      stringsAsFactors      = FALSE
     )
+    return(df_res)
+  }
+  return(NULL)
+}
+
+run_hierarchical_sem <- function(data_frame) {
+  colnames(data_frame) <- tolower(trimws(colnames(data_frame)))
   
-  ggsave("Figure_SEM_Supplementary_Primed_Neighbors.pdf", plot = plot_primed_integrated, width = 13, height = 9, units = "in")
-  ggsave("Figure_SEM_Supplementary_Primed_Neighbors.png", plot = plot_primed_integrated, width = 13, height = 9, dpi = 300)
-})
-message("Success! Supplementary assets exported cleanly.")
+  tier0_exogenous <- c("vp_diversity", "vp_diversity_squared")
+  tier1_omics     <- c("microbiome_lf1", "transcript_lf1")
+  tier2_morph     <- c("root_biomass")
+  tier3_bef       <- c("rii_ph", "rii_sh", "rii_sy", "rii_rb",
+                       "compl_ph", "compl_sh", "compl_sy",
+                       "select_ph", "select_sh", "select_sy")
+  
+  all_results <- list()
+  
+  for (target in intersect(tier1_omics, colnames(data_frame))) {
+    preds <- c(tier0_exogenous, tier1_omics[tier1_omics != target])
+    all_results[[target]] <- discover_stable_paths(target, preds, data_frame)
+  }
+  
+  for (target in intersect(tier2_morph, colnames(data_frame))) {
+    preds <- c(tier0_exogenous, tier1_omics)
+    all_results[[target]] <- discover_stable_paths(target, preds, data_frame)
+  }
+  
+  for (target in intersect(tier3_bef, colnames(data_frame))) {
+    preds <- c(tier0_exogenous, tier1_omics, tier2_morph)
+    all_results[[target]] <- discover_stable_paths(target, preds, data_frame)
+  }
+  bind_rows(all_results)
+}
+sem_naive_all  <- run_hierarchical_sem(master_naive)
+sem_primed_all <- run_hierarchical_sem(master_primed)
+sem_naive_sig  <- sem_naive_all  %>% dplyr::filter(Significant_P05 == TRUE)
+sem_primed_sig <- sem_primed_all %>% dplyr::filter(Significant_P05 == TRUE)
+write.csv(sem_naive_all,  "SEM_Naive_All_Stable_Paths.csv",  row.names = FALSE)
+write.csv(sem_primed_all, "SEM_Primed_All_Stable_Paths.csv", row.names = FALSE)
+write.csv(sem_naive_sig,  "SEM_Naive_Significant_P05.csv",   row.names = FALSE)
+write.csv(sem_primed_sig, "SEM_Primed_Significant_P05.csv",  row.names = FALSE)
+write.csv(naive_micro$top_asvs,          "Top15_ASVs_Naive.csv",          row.names = FALSE)
+write.csv(primed_micro$top_asvs,         "Top15_ASVs_Primed_VP.csv",      row.names = FALSE)
+write.csv(naive_trans$top_transcripts,   "Top20_Transcripts_Naive.csv",   row.names = FALSE)
+write.csv(primed_trans$top_transcripts,  "Top20_Transcripts_Primed_VP.csv", row.names = FALSE)
+print(sem_naive_sig)
+print(sem_primed_sig)
+print(naive_micro$top_asvs)
+print(primed_micro$top_asvs)
+print(naive_trans$top_transcripts)
+print(primed_trans$top_transcripts)
+
+
+node_summary_naive <- sem_naive_sig %>%
+  dplyr::group_by(Downstream_Response) %>%
+  dplyr::summarise(
+    Predictors_Selected = paste(Upstream_Predictor, collapse = " + "),
+    Model_Adj_R2        = dplyr::first(Model_Adj_R2),
+    Sample_Size_n       = dplyr::first(Sample_Size_n),
+    .groups             = "drop"
+  ) %>%
+  dplyr::arrange(dplyr::desc(Model_Adj_R2))
+
+print(node_summary_naive)
+write.csv(node_summary_naive, "SEM_Naive_Node_R2_Summary.csv", row.names = FALSE)
+
+
+node_summary_primed <- sem_primed_sig %>%
+  dplyr::group_by(Downstream_Response) %>%
+  dplyr::summarise(
+    Predictors_Selected = paste(Upstream_Predictor, collapse = " + "),
+    Model_Adj_R2        = dplyr::first(Model_Adj_R2),
+    Sample_Size_n       = dplyr::first(Sample_Size_n),
+    .groups             = "drop"
+  ) %>%
+  dplyr::arrange(dplyr::desc(Model_Adj_R2))
+
+print(node_summary_primed)
+write.csv(node_summary_primed, "SEM_Primed_Node_R2_Summary.csv", row.names = FALSE)
+
+
+
 
